@@ -67,6 +67,21 @@ python3 -B -m unittest
 
 冻结和移热的 `witness` 由 `id`、`cell`、`batch`、`observed`、`maximum` 和 `source` 构成，`maximum` 分别为实证固化质量 g 或移热 kJ。200 g 水在 20000 m°C 时，每克需 `31/75 kJ`。第一批 `50 kJ` 冻 `3750/31 g`，余 `2450/31 g` 用 `98/3 kJ` 冻尽。以 `1000000 mm²` 和 `1/1000 g/mm³` 复算，200 g 对应 `200 µm`。`PARTIAL_FREEZE` 和 `SHAVE_OUT_OF_LIMITS` 为实绩；`SHAVE_LIMIT` 是预核不通过。`COLD_UNPROVEN`、`COLD_INSUFFICIENT`、`WITNESS_REQUIRED`、`WITNESS_MISMATCH`、`HEAT_ORDER`、`SHAVE_EXCEEDS_STOCK` 和 `WORK_CLOSED_OR_MISMATCH` 表示拒绝。
 
+## 修冰车作业许可
+
+修冰车只能沿共享正长度边的冰格转场。一张许可把削磨、转场和撤离放在同一单上，签发时即证明：无封路可做完所有具名工单并抵达避让格；且每一刀之后，从当时车位和削后状态出发，对每个允许的封路结果仍能撤到避让格。全单至多发生一次封路，封路格此后持续不可通行。
+
+| 办理 | 动作与目标 | `payload` 必填字段 |
+|---|---|---|
+| register | `permit` → 许可名 | `start` 起始格、`refuges` 可停靠避让格、`blockables` 可能因结霜封闭的格、`frost_cap` 本车允许通过的最大霜量 g、`bin` 屑仓、`cuts` 具名削磨工单及每刀 `work`、`structure`（可带 `frost`）g。可带 `policy` 为 `dock_first`（默认）或 `complete` |
+| execute | `resurface` → 许可名 | `work`，按许可顺序在当前车位削一刀，同事务登记入屑、厚度代次和许可进度 |
+| execute | `recheck` → 许可名 | `outcome` 为 `normal` 或 `blocked`；封路另带 `closed` 格名，须为申请列明且账内霜量已超 `frost_cap` 的非当前格 |
+| execute | `move` → 许可名 | `to` 相邻格，须是当前生效计划（正常或封路应急）的下一步且账内霜量不超 `frost_cap` |
+
+`policy` 只由值班台在签发时选择，申请人提交同一套输入即可。`dock_first` 在封路后以尽快停靠为先，直接撤向最近避让格，余下工单留在 `remaining`；`complete` 在退路仍可行时，把封路后的剩余工单和最终撤离一并预核进应急计划。两种签法都必须满足无封路整单完工、每个允许封路结果都有退路。回执的 `active_plan` 是当前生效的下一步序列，`state` 为 `issued`、`awaiting_recheck`（削后等待复查）或 `docked`（已停靠避让格）。
+
+削后必须先 `recheck` 才能继续转场或下一刀。复查与账内霜量矛盾时返回 `PERMIT_RECHECK_CONTRADICTS_FROST`；进入超限格返回 `FROST_CAP_BLOCKED`，偏离生效计划返回 `PERMIT_STEP_MISMATCH`；签发证明不通过返回 `PERMIT_NO_RETREAT` 或 `PERMIT_UNREACHABLE_CELL`，许可不建账。没有修冰车许可的旧工单继续走原 `shave` 入口。许可实作与普通削磨共用同一套入屑、厚度和邻格高差判定及 `shave_receipts` 凭证。
+
 ## 湿气
 
 | 办理 | 动作与目标 | `payload` 必填字段 |
