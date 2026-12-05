@@ -16,12 +16,13 @@ def parser():
     top = root.add_subparsers(dest='domain', required=True)
     for command in ('init', 'audit'):
         top.add_parser(command)
-    for domain in ('cooling', 'ice', 'air'):
+    for domain in ('cooling', 'ice', 'air', 'thermometer'):
         branch = top.add_parser(domain).add_subparsers(dest='verb', required=True)
         for verb in ('register', 'execute'):
             branch.add_parser(verb).add_argument('--input', required=True)
         branch.add_parser('show').add_argument('--target')
     top.add_parser('handover').add_argument('--input', required=True)
+    top.add_parser('handover-status').add_argument('--target', required=True)
     top.add_parser('demo').add_argument('--case', choices=('all','cold','door','interrupt','cooling','ice','air'), default='all')
     return root
 
@@ -36,6 +37,9 @@ def dispatch(args, path):
         if args.domain == 'demo':
             from .fixtures import demo
             return demo(db, args.case)
+        if args.domain == 'handover-status':
+            from .handover import query
+            return query(db, args.target)
         verb = getattr(args, 'verb', 'execute')
         if verb == 'show':
             return show(db, args.domain, args.target)

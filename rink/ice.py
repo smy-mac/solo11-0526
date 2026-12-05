@@ -5,12 +5,14 @@ from .store import integer, name, number, require
 
 TABLES = ('ice_cells', 'water_tanks', 'chip_bins', 'work_orders', 'shave_receipts',
           'water_applications', 'freeze_receipts', 'surface_observations', 'heat_batches',
-          'heat_receipts', 'cold_deliveries', 'handovers')
+          'heat_receipts', 'cold_deliveries', 'thermometer_rounds', 'calibration_records', 'handovers')
 ROUTES = {
     'register': {'rule': 'rules', 'cell': 'ice_cells', 'tank': 'water_tanks', 'bin': 'chip_bins',
-                 'work': 'work_orders', 'opening_cold': 'ice_cells', 'shave_plan': 'ice_cells'},
+                 'work': 'work_orders', 'opening_cold': 'ice_cells', 'shave_plan': 'ice_cells',
+                 'round': 'thermometer_rounds', 'calibration': 'calibration_records'},
     'execute': {'shave': 'ice_cells', 'water': 'ice_cells', 'freeze': 'ice_cells',
-                'heat': 'ice_cells', 'observe': 'ice_cells', 'cancel': 'work_orders'},
+                'heat': 'ice_cells', 'observe': 'ice_cells', 'cancel': 'work_orders',
+                'withdraw': 'calibration_records'},
 }
 
 
@@ -61,6 +63,12 @@ def observe(book, table, cell, payload, key):
     active = payload.get('mode', 'effective') == 'effective'
     require(payload.get('mode', 'effective') in ('effective', 'archive'), 'INVALID_INPUT')
     generation = integer(payload.get('generation', cell['generation']))
+    instrument, round_id = payload.get('instrument'), payload.get('round')
+    if instrument is not None or round_id is not None:
+        instrument, round_id = name(instrument), name(round_id)
+        require(active and book.find('thermometer_rounds', round_id) is not None, 'ROUND_REQUIRED')
+    else:
+        instrument = round_id = None
     if active:
         require(observed >= cell['changed'] and generation == cell['generation'], 'STALE_SURFACE')
         require(not any(row['observed'] > observed for row in book.rows('surface_observations')
@@ -69,10 +77,17 @@ def observe(book, table, cell, payload, key):
                 'STALE_SURFACE')
     book.new('surface_observations', key, cell=cell['id'], table=table, generation=generation,
              observed=observed, until=until, temperature=number(payload['temperature']),
-             source=name(payload['source']), active=active)
+             instrument=instrument, round=round_id, source=name(payload['source']), active=active)
     if active:
         book.update(table, cell, observation=key)
     return dict(code='OK' if active else 'ARCHIVED', evidence=[key, *sorted(book.evidence)])
+
+
+def reading(row):
+    """Direct or instrument reading carried by a surface observation."""
+    if row.get('instrument'):
+        return dict(instrument=row['instrument'], round=row['round'], temperature=F(row['temperature']))
+    return dict(instrument=None, round=None, temperature=F(row['temperature']))
 
 
 def surface(book, table, cell, start, end, age=None):
@@ -148,6 +163,12 @@ def physical_witness(book, cell, p, batch):
 
 
 def apply(book, verb, action, target, p, actual):
+    if verb == 'register' and action in ('round', 'calibration'):
+        from .thermometer import apply as calibrate
+        return calibrate(book, verb, action, target, p, actual)
+    if verb == 'execute' and action == 'withdraw':
+        from .thermometer import apply as calibrate
+        return calibrate(book, verb, action, target, p, actual)
     if action == 'rule':
         values = {k: number(p[k], positive=True, config=True) for k in ('density','cpwater','latent')}
         values.update({k: number(p[k], 0) for k in ('thin','thick','neighbor','frost_limit')})

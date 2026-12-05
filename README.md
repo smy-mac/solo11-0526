@@ -8,6 +8,7 @@ work=$(mktemp -d)
 python3 -B -m rink --db "$work/rink.sqlite" init
 python3 -B -m rink --db "$work/rink.sqlite" demo --case all
 python3 -B -m rink --db "$work/rink.sqlite" ice show
+python3 -B -m rink --db "$work/rink.sqlite" handover-status --target 某交付单
 python3 -B -m rink --db "$work/rink.sqlite" audit
 python3 -B -m unittest
 ```
@@ -62,10 +63,16 @@ python3 -B -m unittest
 | execute | `water` → 格 | `work`、`tank`、`mass` g、`temperature` m°C。浇水实作 ID 为液水批 ID |
 | execute | `freeze` → 格 | `work`、`batch`、`mass` g 或 `"remaining"` 选原批精确余水、按扣账顺序排列的 `deliveries`、`witness` |
 | execute | `heat` → 格 | `deliveries`、`witness`，从最早未结热批扣起 |
-| execute | `observe` → 格 | `temperature` m°C、`until` 有效终点秒、`source`，可带 `observed`、`generation`、`mode` 为 `effective` 或 `archive` |
+| execute | `observe` → 格 | `temperature` m°C、`until` 有效终点秒、`source`，可带 `observed`、`generation`、`mode` 为 `effective` 或 `archive`；可另带 `instrument` 与 `round` 报仪器读数 |
 | execute | `cancel` → 工单 | `{}` |
 
 冻结和移热的 `witness` 由 `id`、`cell`、`batch`、`observed`、`maximum` 和 `source` 构成，`maximum` 分别为实证固化质量 g 或移热 kJ。200 g 水在 20000 m°C 时，每克需 `31/75 kJ`。第一批 `50 kJ` 冻 `3750/31 g`，余 `2450/31 g` 用 `98/3 kJ` 冻尽。以 `1000000 mm²` 和 `1/1000 g/mm³` 复算，200 g 对应 `200 µm`。`PARTIAL_FREEZE` 和 `SHAVE_OUT_OF_LIMITS` 为实绩；`SHAVE_LIMIT` 是预核不通过。`COLD_UNPROVEN`、`COLD_INSUFFICIENT`、`WITNESS_REQUIRED`、`WITNESS_MISMATCH`、`HEAT_ORDER`、`SHAVE_EXCEEDS_STOCK` 和 `WORK_CLOSED_OR_MISMATCH` 表示拒绝。
+
+## 测温轮次与校准
+
+具名轮次用 `ice register` 的 `round` 动作登记，`source` 可省。两种有出处的记录都用 `calibration` 动作登记到 `thermometer_rounds` 与 `calibration_records`：`kind` 为 `standard` 时给 `instrument`，偏差为“读数减真温”的闭区间 `low`、`high`（m°C）；`kind` 为 `comparison` 时给两支表 `instruments`，记录为“第一支偏差减第二支偏差”的闭区间。记录带全库唯一的 `target` 身份与 `round`，可用 `execute` 的 `withdraw` 动作单独撤回（`{}`）。
+
+同一轮内全部仍有效记录必须由一组仪器偏差同时解释，否则 `CALIBRATION_INCONSISTENT` 退回，已收记录不受影响。没有绝对参照的连通部分即使自洽，也只会判为尚未证实。冰格读数带 `instrument` 与 `round` 时，按表面代次、观测时刻和有效窗口的要求与直接测温一致，且只用于交付测温，不参与湿区表面分压判定。`ice show` 可查轮次、记录与各交付单当前可用性。
 
 ## 湿气
 
@@ -83,6 +90,8 @@ python3 -B -m unittest
 
 ## 交付与审计
 
-交付用 `action: "assess"`、具名快照 `target` 和空 `payload`。逐格检查液水、结构冰厚、正长度共享边邻格厚差、霜、待移热、当前代次表温和最近湿区表面依据。未核定、待移热或任何越界都会产生 `HANDOVER_BLOCKED` 快照。修整、浇水、固化、凝华和移热都产生新代次。`archive` 观测可留出处供回看。历史快照保留原判定及证据。
+交付用 `action: "assess"`、具名快照 `target` 和空 `payload`。逐格检查液水、结构冰厚、正长度共享边邻格厚差、霜、待移热、当前代次表温和最近湿区表面依据。表温按精确偏差区间求上下界：整段闭区间都在 `temp_min`–`temp_max` 内才通过，完全在限外为超限，横跨边界或缺绝对参照为尚未证实。未核定、待移热或任何越界都会产生 `HANDOVER_BLOCKED` 快照。修整、浇水、固化、凝华和移热都产生新代次。`archive` 观测可留出处供回看。历史快照保留原判定及证据。
+
+签发规则为“冻结可独立成立的替代依据”：签发时核定最先收到的足够记录集 `basis`，并尽量再核一套不依赖前者标准表的 `alternative`。`handover-status --target`（或 `ice show` 的 `availability`）回答交付单为何可用：`BASIS_ACTIVE` 表示原依据仍有效；`ALTERNATIVE_BASIS_ACTIVE` 表示原依据被撤回但冻结的独立替代依据仍足以证明；`SURFACE_CHANGED` 表示格面代次变了，需按当前代次补测重签；`BASIS_INSUFFICIENT` 表示两套依据都已失效或不足以证明，需按当前记录重新核定。签发后才收到的校准单只能支持新单。
 
 通用拒绝码包括 `REQUEST_CONFLICT`、`ACTION_CONFLICT`、`VERSION_CONFLICT`、`TIME_ORDER`、`UNKNOWN_OBJECT`、`ALREADY_REGISTERED`、`INVALID_INPUT`、`INVALID_NUMBER`。审计按请求提交序在隔离内存库重新办理，逐行核对原回执、投影、证据、分录与核定，差异附原值、复算值及可计算的精确差额。基线包含双连接蓄冷竞争、冻结扣冷后回滚、湿区扣账后回滚、关闭重开以及原请求恢复。全部夹具由 `rink/fixtures.py` 本地生成。

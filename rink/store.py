@@ -4,7 +4,7 @@ import re
 import sqlite3
 from fractions import Fraction
 
-TABLES = tuple('rules coolant_branches cold_store cooling_intervals cooling_plans cold_deliveries ice_cells water_tanks chip_bins work_orders shave_receipts water_applications freeze_receipts surface_observations heat_batches heat_receipts air_zones air_surfaces moisture_intervals dehumidifier_runs frost_deposits air_receipts evidence handovers ledger'.split())
+TABLES = tuple('rules coolant_branches cold_store cooling_intervals cooling_plans cold_deliveries ice_cells water_tanks chip_bins work_orders shave_receipts water_applications freeze_receipts surface_observations heat_batches heat_receipts air_zones air_surfaces moisture_intervals dehumidifier_runs frost_deposits air_receipts evidence thermometer_rounds calibration_records handovers ledger'.split())
 MAXIMUM = 10**12
 
 
@@ -156,8 +156,9 @@ class Book:
 
 def submit(db, domain, verb, document, *, fault=None):
     """Process a request. Only committed outcomes reserve identity."""
-    from . import air, cooling, handover, ice
-    modules = {'cooling': cooling, 'ice': ice, 'air': air, 'handover': handover}
+    from . import air, cooling, handover, ice, thermometer
+    modules = {'cooling': cooling, 'ice': ice, 'air': air, 'handover': handover,
+               'thermometer': thermometer}
     try:
         require(isinstance(document, dict) and document.keys() <= {
             'request_id', 'action', 'target', 'time', 'expected_version', 'payload', 'actual_id'}, 'INVALID_INPUT')
@@ -227,8 +228,9 @@ def submit(db, domain, verb, document, *, fault=None):
 
 
 def show(db, domain, target=None):
-    from . import air, cooling, ice, handover
-    tables = {'cooling': cooling.TABLES, 'ice': ice.TABLES, 'air': air.TABLES}[domain]
+    from . import air, cooling, ice, handover, thermometer
+    tables = {'cooling': cooling.TABLES, 'ice': ice.TABLES, 'air': air.TABLES,
+              'thermometer': thermometer.TABLES}[domain]
     db.execute('BEGIN')
     try:
         book = Book(db, 0, 0, '')
@@ -245,15 +247,19 @@ def show(db, domain, target=None):
                    record['result']['receipt_id'] in own_receipts]
         data['ledger'] = [r for r in book.rows('ledger') if r['receipt'] in own_receipts or
                           any(r['receipt'] == record['result']['receipt_id'] for record in history)]
+        data['availability'] = [handover.availability(book, row)
+                                for row in book.rows('handovers')]
         current = None
         if domain == 'ice' and data['ice_cells']:
             latest = max((row['time'] for table in TABLES for row in book.rows(table)
                           if table != 'handovers'), default=0)
             if data['rules']:
                 book.time = latest
+                data['availability'] = [handover.availability(book, row)
+                                        for row in book.rows('handovers')]
+                for stored in data.get('handovers', []):
+                    stored['historical'] = handover.is_historical(book, stored)
                 current = handover.assess(book)
-                for snap in data['handovers']:
-                    snap['historical'] = handover.is_historical(book, snap)
         return dict(code='OK', status=0, object=target, state=data, history=history, current=current)
     finally:
         db.rollback()

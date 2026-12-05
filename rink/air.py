@@ -123,7 +123,12 @@ def apply(book, verb, action, target, p, actual):
         require(cell['changed'] <= start, 'SURFACE_CHANGED_IN_INTERVAL', cell=cell['id'], changed=cell['changed'])
         book.evidence.add(cell['change_receipt'])
         obs = surface(book, table, cell, start, end)
-        threshold = saturation(points, F(obs['temperature'])) if obs else None
+        # Instrument readings carry only a raw indication; they are for
+        # delivery acceptance, never an absolute surface temperature here.
+        if obs is not None and obs.get('instrument'):
+            threshold = None
+        else:
+            threshold = saturation(points, F(obs['temperature'])) if obs else None
         if threshold is None:
             placements.append(dict(cell=cell['id'], code='SURFACE_UNPROVEN', frost=None, heat=None,
                                    observation=obs['id'] if obs else None, generation=cell['generation']))
