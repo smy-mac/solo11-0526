@@ -1,5 +1,6 @@
 """Evidence-based room release decisions and immutable snapshots."""
 from fractions import Fraction as F
+from .air import is_cell_pending
 from .ice import geometry, surface
 from .store import require
 
@@ -35,6 +36,7 @@ def assess(book):
         heat = sum((F(r['remaining']) for r in heat_batches), F(0))
         frost = F(cell['frost'])
         frost_limit = F(rule['frost_limit'])
+        pending = is_cell_pending(book, cell['id'])
         shape = geometry(book, cell, F(cell['structure']), rule)
         refs = [cell['origin'], cell['change_receipt']]
         obs = surface(book, 'ice_cells', cell, book.time, book.time, rule['max_age'])
@@ -49,6 +51,10 @@ def assess(book):
             if basis and basis['observation']:
                 wet_refs.append(basis['observation'])
             wet = bool(basis and basis['code'] == 'OK')
+        if pending:
+            wet = False
+            wet_refs.append(latest['receipt'] if latest else '')
+            wet_refs = [ref for ref in wet_refs if ref]
         conditions = dict(
             liquid=condition(liquid, not liquid, refs + [r['receipt'] for r in liquid_batches], limit=F(0)),
             thickness=condition(shape['thickness'], shape['thickness_passed'], refs + [rule['receipt']], bounds=shape['bounds']),

@@ -4,7 +4,7 @@ import re
 import sqlite3
 from fractions import Fraction
 
-TABLES = tuple('rules coolant_branches cold_store cooling_intervals cooling_plans cold_deliveries ice_cells water_tanks chip_bins work_orders shave_receipts water_applications freeze_receipts surface_observations heat_batches heat_receipts air_zones air_surfaces moisture_intervals dehumidifier_runs frost_deposits air_receipts evidence handovers ledger'.split())
+TABLES = tuple('rules coolant_branches cold_store cooling_intervals cooling_plans cold_deliveries ice_cells water_tanks chip_bins work_orders shave_receipts water_applications freeze_receipts surface_observations heat_batches heat_receipts air_zones air_surfaces moisture_intervals dehumidifier_runs frost_deposits air_receipts frost_settlements frost_weighings evidence handovers ledger'.split())
 MAXIMUM = 10**12
 
 

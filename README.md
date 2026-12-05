@@ -76,13 +76,23 @@ python3 -B -m unittest
 | register | `surface` → 独立冷面 | `area` mm²、`source`，可带 `frost` g，及含 `id` 的 `observation` |
 | register | `dehumidify_plan` → 气区 | `estimate` g |
 | execute | `settle`、`overflow` → 气区 | `start`、`end`、`person_seconds`、`pressure`、`doors`、`exhaust`、`condensate` |
+| execute | `frost_settle` → 气区 | 同 `settle`，另带 `frost_measure`（`id`、`mass` g、`observed` s、`source`）和每格 `bounds`（`cell`、`low`、`high` g 闭区间） |
+| execute | `frost_weigh` → 气区 | `settlement` 原结算实作 ID、`frost_weighing`（`id`、`cell`、`mass` g、`observed` s、`source`） |
 | execute | `drain`、`collect` → 气区 | `mass` g、`destination`、`witness`、`source` |
 | execute | `observe` → 独立冷面 | 同冰格观测字段 |
 
 `pressure` 含 `id`、`value` Pa、`observed` s 和 `source`。门、排气、凝水均为列表，每个事件含 `id`、`mass` g、`observed` s、`source`，无事件用空数组。联办时湿区处理同库的冰格。`SURFACE_UNPROVEN` 保留未知温度下的未核定状态，同时结清可核水汽。`OVERFLOW_RECEIPT_REQUIRED` 可改用显式 `overflow` 收实账，返回 `OVERFLOW_RECORDED`。`EVIDENCE_REUSED` 阻止同一来源 ID 重记，`VAPOR_INSUFFICIENT` 阻止透支，`TANK_CAPACITY` 阻止超容量计划。墙面与人员的质量例使用 `100+20+30−10−40=100 g`，温差对应分压差 `3 Pa`、5 秒时凝华 `15 g`，气态余 `85 g`，以 `1/5 kJ/g` 产生 `3 kJ` 待移热。
 
+### 实称霜结算与补称归格
+
+`frost_settle` 是带具名全场秤单的湿气结算：只办单气区、表面全为结构冰格的工况，沿用区间、读数、有效表温和凝水的同一核定。`frost_measure.mass` 是全场新增霜实称量，`bounds` 为每格新增霜的闭区间，须覆盖全部冰格。按表温、分压和面积算出的沉积潜力仍是各格上限；整场实称量不得超过扣完排汽和凝水后的在账水汽（`FROST_EXCEEDS_VAPOR`），且各格量必须同时落在各自范围并加总到实称量，否则 `FROST_NO_SOLUTION` 整笔退回，凝水、霜和热账都不变化。气区出现独立冷面时以 `FROST_STRUCTURE_ONLY` 拒绝。
+
+落账时整场实称量立刻从气区水汽划到待归格账 `pending:frost:<结算>`，气区只余未结霜的水汽；凡被整组证据唯一确定（可行闭区间退化为一点）的冰格，当场按全量记霜和凝华热、推进表面代次，可经 `ice` 的 `shave` 照常报工；未确定部分继续留在待归格账，并在气区记 `frost_open` 与 `frost_pending`。归格未完成时，待归格冰格拒绝新的有效表温、浇水、冻结和移热（`FROST_ATTRIBUTION_OPEN`），气区也不能开下一段湿气区间。
+
+`frost_weigh` 用新的具名实作引用原结算补称：新秤单与已采纳读数共同重算可行区间，导致整组无解的秤单以 `FROST_NO_SOLUTION` 拒绝，已采纳秤单和已入屑实绩保留；只剩一格未定时按余量自动确定并闭轮。默认允许清掉每种相容分配都保证存在的霜：`shave` 可在格内实存之外再削该保证量，屑仓立即收货，金额从待归格账划出并在结算里登记已取走量，后续归格只把净额补到格上、凝华热仍按沉积全量只记一次；超过保证量则仍是 `SHAVE_EXCEEDS_STOCK`。暂缓清霜则不发削磨，归格时整量入格。`frost_weighings`、`shave_receipts` 的 `pending_frost`/`frost_held` 与待归格分录让台账能区分同一报工是暂缓还是已交屑仓。没有实称附件的旧结算仍走原 `settle`/`overflow` 路径。
+
 ## 交付与审计
 
 交付用 `action: "assess"`、具名快照 `target` 和空 `payload`。逐格检查液水、结构冰厚、正长度共享边邻格厚差、霜、待移热、当前代次表温和最近湿区表面依据。未核定、待移热或任何越界都会产生 `HANDOVER_BLOCKED` 快照。修整、浇水、固化、凝华和移热都产生新代次。`archive` 观测可留出处供回看。历史快照保留原判定及证据。
 
-通用拒绝码包括 `REQUEST_CONFLICT`、`ACTION_CONFLICT`、`VERSION_CONFLICT`、`TIME_ORDER`、`UNKNOWN_OBJECT`、`ALREADY_REGISTERED`、`INVALID_INPUT`、`INVALID_NUMBER`。审计按请求提交序在隔离内存库重新办理，逐行核对原回执、投影、证据、分录与核定，差异附原值、复算值及可计算的精确差额。基线包含双连接蓄冷竞争、冻结扣冷后回滚、湿区扣账后回滚、关闭重开以及原请求恢复。全部夹具由 `rink/fixtures.py` 本地生成。
+通用拒绝码包括 `REQUEST_CONFLICT`、`ACTION_CONFLICT`、`VERSION_CONFLICT`、`TIME_ORDER`、`UNKNOWN_OBJECT`、`ALREADY_REGISTERED`、`INVALID_INPUT`、`INVALID_NUMBER`。实称霜另用 `FROST_EXCEEDS_VAPOR`、`FROST_NO_SOLUTION`、`FROST_STRUCTURE_ONLY`、`FROST_BOUND_INCOMPLETE`、`FROST_OUT_OF_BOUNDS`、`FROST_CELL_NOT_OPEN`、`FROST_SETTLEMENT_CLOSED` 和 `FROST_ATTRIBUTION_OPEN`。审计按请求提交序在隔离内存库重新办理，逐行核对原回执、投影、证据、分录与核定，差异附原值、复算值及可计算的精确差额。基线包含双连接蓄冷竞争、冻结扣冷后回滚、湿区扣账后回滚、关闭重开以及原请求恢复。全部夹具由 `rink/fixtures.py` 本地生成。

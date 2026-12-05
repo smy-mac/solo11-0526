@@ -67,6 +67,9 @@ def observe(book, table, cell, payload, key):
                         if row['cell'] == cell['id'] and row['table'] == table and row['active']), 'STALE_SURFACE')
         require(not any(observed < row['end'] for row in book.rows('moisture_intervals')),
                 'STALE_SURFACE')
+        if table == 'ice_cells':
+            from . import air
+            require(not air.is_cell_pending(book, cell['id']), 'FROST_ATTRIBUTION_OPEN', cell=cell['id'])
     book.new('surface_observations', key, cell=cell['id'], table=table, generation=generation,
              observed=observed, until=until, temperature=number(payload['temperature']),
              source=name(payload['source']), active=active)
@@ -194,6 +197,9 @@ def apply(book, verb, action, target, p, actual):
         return observe(book, 'ice_cells', cell, p, actual)
     book.check_time(cell)
     require(not any(book.time < row['end'] for row in book.rows('moisture_intervals')), 'TIME_ORDER')
+    from . import air
+    if action in ('water', 'freeze', 'heat'):
+        require(not air.is_cell_pending(book, target), 'FROST_ATTRIBUTION_OPEN', cell=target)
     if action == 'opening_cold':
         require(not cell.get('opening_cold') and cell['generation'] == 0 and book.time == cell['changed'] and
                 not any(r['target'] == target for r in book.rows('cold_deliveries')) and
@@ -212,7 +218,9 @@ def apply(book, verb, action, target, p, actual):
             book.update('work_orders', work, rule=rule['id'])
     if action in ('shave', 'shave_plan'):
         structure, frost = (number(p[k], 0) for k in ('structure', 'frost'))
-        require(structure <= F(cell['structure']) and frost <= F(cell['frost']), 'SHAVE_EXCEEDS_STOCK')
+        pending_settlement, guaranteed = air.guaranteed_pending(book, target)
+        require(structure <= F(cell['structure'])
+                and frost <= F(cell['frost']) + guaranteed, 'SHAVE_EXCEEDS_STOCK')
         after = F(cell['structure']) - structure
         decision = geometry(book, cell, after, rule)
         passed = decision['thickness_passed'] and all(r['passed'] for r in decision['neighbors'])
@@ -220,12 +228,20 @@ def apply(book, verb, action, target, p, actual):
             require(passed, 'SHAVE_LIMIT', decision=decision)
             return dict(quantities=decision)
         chips = book.get('chip_bins', p['bin'])
+        held = min(frost, F(cell['frost']))
+        pending_frost = frost - held
         book.update('chip_bins', chips, structure=F(chips['structure'])+structure, frost=F(chips['frost'])+frost)
-        for kind, amount in [('structure', structure), ('frost', frost)]:
-            book.move('g', f'{kind}:{target}', f'chips:{chips["id"]}:{kind}', amount)
-        surface_change(book, 'ice_cells', cell, structure=after, frost=F(cell['frost']) - frost)
+        book.move('g', f'structure:{target}', f'chips:{chips["id"]}:structure', structure)
+        if held:
+            book.move('g', f'frost:{target}', f'chips:{chips["id"]}:frost', held)
+        if pending_frost:
+            air.take_guaranteed_frost(book, pending_settlement, target, pending_frost,
+                                      f'chips:{chips["id"]}:frost')
+        surface_change(book, 'ice_cells', cell, structure=after, frost=F(cell['frost']) - held)
         book.new('shave_receipts', actual, cell=target, work=work['id'], bin=chips['id'], structure=structure,
-                 frost=frost, rule=rule['id'], decision=decision)
+                 frost=frost, frost_held=held, pending_frost=pending_frost,
+                 settlement=pending_settlement['id'] if pending_frost else None,
+                 rule=rule['id'], decision=decision)
         return dict(code='OK' if passed else 'SHAVE_OUT_OF_LIMITS', quantities=decision)
     if action == 'water':
         tank = book.get('water_tanks', p['tank'])
