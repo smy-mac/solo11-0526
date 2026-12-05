@@ -115,8 +115,9 @@ def apply(book, verb, action, target, p, actual):
         book.move('g', source, dest, amount)
     book.new('dehumidifier_runs', actual, zone=target, condensate=condensate, stored=kept, overflow=excess,
              sources=[event['id'] for event in p['condensate']], rule=rule['id'])
-    cells = sorted(((table, cell) for table in ('ice_cells','air_surfaces') for cell in book.rows(table)),
-                   key=lambda item: item[1]['id'])
+    cells = sorted(((table, cell) for table in ('ice_cells','air_surfaces') for cell in book.rows(table)
+                   if cell.get('state', 'active') == 'active'),
+                  key=lambda item: item[1]['id'])
     points = [tuple(map(F, point)) for point in rule['saturation']]
     placements = []
     for table, cell in cells:

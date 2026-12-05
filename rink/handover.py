@@ -1,6 +1,6 @@
 """Evidence-based room release decisions and immutable snapshots."""
 from fractions import Fraction as F
-from .ice import geometry, surface
+from .ice import geometry, surface, active
 from .store import require
 
 
@@ -20,7 +20,7 @@ def condition(value, passed, evidence, **fields):
 
 
 def assess(book):
-    cells = book.rows('ice_cells')
+    cells = [cell for cell in book.rows('ice_cells') if active(cell)]
     require(cells, 'NO_ICE_CELLS')
     book.check_time(*cells)
     rule = book.rule('ice')

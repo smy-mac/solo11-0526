@@ -3,19 +3,56 @@ from fractions import Fraction as F
 from .cooling import deliver
 from .store import integer, name, number, require
 
-TABLES = ('ice_cells', 'water_tanks', 'chip_bins', 'work_orders', 'shave_receipts',
+TABLES = ('ice_cells', 'cell_splits', 'water_tanks', 'chip_bins', 'work_orders', 'shave_receipts',
           'water_applications', 'freeze_receipts', 'surface_observations', 'heat_batches',
           'heat_receipts', 'cold_deliveries', 'handovers')
 ROUTES = {
     'register': {'rule': 'rules', 'cell': 'ice_cells', 'tank': 'water_tanks', 'bin': 'chip_bins',
                  'work': 'work_orders', 'opening_cold': 'ice_cells', 'shave_plan': 'ice_cells'},
     'execute': {'shave': 'ice_cells', 'water': 'ice_cells', 'freeze': 'ice_cells',
-                'heat': 'ice_cells', 'observe': 'ice_cells', 'cancel': 'work_orders'},
+                'heat': 'ice_cells', 'observe': 'ice_cells', 'split': 'ice_cells',
+                'cancel': 'work_orders'},
 }
 
 
 def route(verb, action):
     return ROUTES[verb][action], verb == 'execute'
+
+
+def active(cell):
+    """Cells that still participate in field work and settlement; split parents are retired."""
+    return cell.get('state', 'active') == 'active'
+
+
+def rect_of(value):
+    return tuple(F(v) for v in value)
+
+
+def rect_area(rect):
+    x1, y1, x2, y2 = rect
+    return (x2 - x1) * (y2 - y1)
+
+
+def rect_overlap_area(a, b):
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    width = max(F(0), min(ax2, bx2) - max(ax1, bx1))
+    height = max(F(0), min(ay2, by2) - max(ay1, by1))
+    return width * height
+
+
+def partition_problem(old, children):
+    """Exact two-rectangle tiling check. Returns a refusal code reason or None."""
+    for rect in children:
+        x1, y1, x2, y2 = rect
+        ox1, oy1, ox2, oy2 = old
+        if not (ox1 <= x1 and x2 <= ox2 and oy1 <= y1 and y2 <= oy2):
+            return 'SPLIT_RECT_OUTSIDE'
+    if rect_overlap_area(children[0], children[1]) > 0:
+        return 'SPLIT_RECT_OVERLAP'
+    if sum((rect_area(rect) for rect in children), F(0)) != rect_area(old):
+        return 'SPLIT_RECT_GAP'
+    return None
 
 
 def thickness(cell, structure=None):
@@ -38,11 +75,12 @@ def geometry(book, cell, structure, rule):
     limit = F(rule['neighbor'])
     neighbors = []
     for neighbor in book.rows('ice_cells'):
-        if adjacent(cell, neighbor):
-            book.evidence.add(neighbor['receipt'])
-            diff = abs(thick - thickness(neighbor))
-            neighbors.append(dict(cell=neighbor['id'], difference=diff, limit=limit, passed=diff <= limit,
-                                  evidence=neighbor['receipt']))
+        if not active(neighbor) or not adjacent(cell, neighbor):
+            continue
+        book.evidence.add(neighbor['receipt'])
+        diff = abs(thick - thickness(neighbor))
+        neighbors.append(dict(cell=neighbor['id'], difference=diff, limit=limit, passed=diff <= limit,
+                              evidence=neighbor['receipt']))
     return dict(thickness=thick, bounds=[low, high], thickness_passed=low <= thick <= high,
                 neighbors=neighbors)
 
@@ -147,6 +185,120 @@ def physical_witness(book, cell, p, batch):
     return maximum
 
 
+def split_cell(book, cell, p, actual, rule):
+    """Measured cell split: exact rectangle partition, mass conservation and fixed cold signing.
+
+    The signing rule is fixed in code and never read from the request: every open delivery
+    still booked to the parent is partitioned between the two successors in proportion to
+    their rectangle areas. Each grant becomes a named child delivery linked back to the
+    original delivery and to this split receipt, so every later write-off traces to one
+    unique source batch. Already spent energy stays in the parent's historical receipts and
+    is never carried into the split.
+    """
+    target = cell['id']
+    require(active(cell), 'CELL_RETIRED', cell=target, split=cell.get('split'))
+    require(not any(book.time < row['end'] for row in book.rows('moisture_intervals')), 'TIME_ORDER')
+    raw_children = p.get('children')
+    require(isinstance(raw_children, list) and len(raw_children) == 2, 'INVALID_INPUT')
+    source = name(p['source'])
+    old_rect = rect_of(cell['rect'])
+    old_area = rect_area(old_rect)
+    density = F(cell['density'])
+    old_structure = F(cell['structure'])
+
+    specs = []
+    for item in raw_children:
+        require(isinstance(item, dict), 'INVALID_INPUT')
+        cid = name(item['id'])
+        rect = tuple(number(v) for v in item['rect']) if isinstance(item.get('rect'), list) else None
+        require(rect is not None and len(rect) == 4, 'INVALID_RECTANGLE')
+        require(rect[0] < rect[2] and rect[1] < rect[3], 'INVALID_RECTANGLE', cell=cid)
+        mass = number(item['mass'], positive=True)
+        witness_id = name(item['witness'])
+        observed = integer(item.get('observed', book.time))
+        require(cell['changed'] <= observed <= book.time, 'WITNESS_TIME', cell=cid)
+        specs.append(dict(id=cid, rect=rect, area=rect_area(rect), mass=mass,
+                          witness=witness_id, observed=observed,
+                          witness_source=name(item.get('source', source))))
+
+    problem = partition_problem(old_rect, [s['rect'] for s in specs])
+    require(problem is None, problem, original=target,
+            rectangles=[[f'{v.numerator}/{v.denominator}' for v in s['rect']] for s in specs])
+    mass_sum = sum((s['mass'] for s in specs), F(0))
+    require(mass_sum == old_structure, 'SPLIT_MASS_MISMATCH', original=target,
+            on_book=f'{old_structure.numerator}/{old_structure.denominator}',
+            witnessed=f'{mass_sum.numerator}/{mass_sum.denominator}')
+
+    liquid = sum((F(r['remaining']) for r in book.rows('water_applications') if r['cell'] == target), F(0))
+    require(liquid == 0, 'SPLIT_LIQUID_REMAINING', remaining=f'{liquid.numerator}/{liquid.denominator}')
+    frost = F(cell['frost'])
+    require(frost == 0, 'SPLIT_FROST_REMAINING', frost=f'{frost.numerator}/{frost.denominator}')
+    open_heat = [r['id'] for r in book.rows('heat_batches')
+                 if r['cell'] == target and r['table'] == 'ice_cells' and F(r['remaining']) > 0]
+    require(not open_heat, 'SPLIT_HEAT_OPEN', batches=open_heat)
+
+    for spec in specs:
+        require(book.find('ice_cells', spec['id']) is None, 'ALREADY_REGISTERED', object=spec['id'])
+        book.witness(spec['witness'], kind='cell_split_structure', cell=target, child=spec['id'],
+                     observed=spec['observed'], source=spec['witness_source'], mass=spec['mass'])
+
+    children = []
+    for spec in specs:
+        thickness = 1000 * spec['mass'] / (spec['area'] * density)
+        row = book.new('ice_cells', spec['id'], rect=list(spec['rect']), area=spec['area'],
+                       density=density, structure=spec['mass'], frost=F(0), generation=0,
+                       changed=book.time, change_seq=book.seq, change_receipt=book.receipt,
+                       source=source, rule=rule['id'], state='active', parent=target,
+                       split=actual, split_witness=spec['witness'], split_thickness=thickness)
+        book.move('g', f'structure:{target}', f"structure:{spec['id']}", spec['mass'])
+        children.append(dict(spec=spec, row=row, thickness=thickness))
+
+    book.update('ice_cells', cell, state='split', structure=F(0), frost=F(0),
+                split=actual, split_receipt=actual, split_children=[s['id'] for s in specs],
+                split_source=source)
+
+    signing = []
+    for parent in book.rows('cold_deliveries'):
+        if parent.get('is_load') or parent['target'] != target:
+            continue
+        remaining = F(parent['remaining'])
+        if remaining <= 0:
+            continue
+        grants = []
+        for child in children:
+            spec = child['spec']
+            share_ratio = spec['area'] / old_area
+            share = remaining * share_ratio
+            grant_id = f"{actual}.{parent['id']}.{spec['id']}"
+            require(book.find('cold_deliveries', grant_id) is None, 'ALREADY_REGISTERED', object=grant_id)
+            book.new('cold_deliveries', grant_id, target=spec['id'], quantity=share, remaining=share,
+                     allocated=F(0), source=f'split:{actual}', inherited=True, grant_basis='area',
+                     area_share=share_ratio, parent_delivery=parent['id'],
+                     root_delivery=parent.get('root_delivery', parent['id']), split=actual)
+            book.move('kJ', f"cold:{parent['id']}", f'cold:{grant_id}', share)
+            grants.append(dict(cell=spec['id'], delivery=grant_id, energy=share, area_share=share_ratio))
+        book.update('cold_deliveries', parent, remaining=F(0), split_out=remaining, split=actual,
+                     split_grants=[g['delivery'] for g in grants], state='split-inherited')
+        book.evidence.update((parent['receipt'], parent['origin']))
+        signing.append(dict(delivery=parent['id'], root=parent.get('root_delivery', parent['id']),
+                            remaining=remaining, grants=grants))
+
+    decisions = {}
+    for child in children:
+        spec, row, thickness = child['spec'], child['row'], child['thickness']
+        decisions[spec['id']] = geometry(book, row, spec['mass'], rule)
+
+    order_children = [dict(id=s['id'], rect=list(s['rect']), area=s['area'], mass=s['mass'],
+                           thickness=c['thickness'], witness=s['witness'])
+                      for s, c in zip(specs, children)]
+    book.new('cell_splits', actual, original=target, source=source, rule=rule['id'],
+             density=density, original_structure=old_structure, children=order_children,
+             signing=signing, geometry=decisions)
+    book.evidence.add(actual)
+    return dict(quantities=dict(original=target, original_structure=old_structure, density=density,
+                                children=order_children, signing=signing, geometry=decisions))
+
+
 def apply(book, verb, action, target, p, actual):
     if action == 'rule':
         values = {k: number(p[k], positive=True, config=True) for k in ('density','cpwater','latent')}
@@ -182,6 +334,7 @@ def apply(book, verb, action, target, p, actual):
     if action == 'work':
         cell = book.get('ice_cells', p['cell'])
         book.check_time(cell)
+        require(active(cell), 'CELL_RETIRED', cell=cell['id'], split=cell.get('split'))
         book.new('work_orders', target, cell=cell['id'], state='open', rule=rule['id'], source=name(p['source']))
         return {}
     if action == 'cancel':
@@ -190,9 +343,12 @@ def apply(book, verb, action, target, p, actual):
         book.update('work_orders', work, state='cancelled')
         return {}
     cell = book.get('ice_cells', target)
+    book.check_time(cell)
+    if action == 'split':
+        return split_cell(book, cell, p, actual, rule)
+    require(active(cell), 'CELL_RETIRED', cell=target, split=cell.get('split'))
     if action == 'observe':
         return observe(book, 'ice_cells', cell, p, actual)
-    book.check_time(cell)
     require(not any(book.time < row['end'] for row in book.rows('moisture_intervals')), 'TIME_ORDER')
     if action == 'opening_cold':
         require(not cell.get('opening_cold') and cell['generation'] == 0 and book.time == cell['changed'] and

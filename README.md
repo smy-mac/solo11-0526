@@ -63,9 +63,21 @@ python3 -B -m unittest
 | execute | `freeze` → 格 | `work`、`batch`、`mass` g 或 `"remaining"` 选原批精确余水、按扣账顺序排列的 `deliveries`、`witness` |
 | execute | `heat` → 格 | `deliveries`、`witness`，从最早未结热批扣起 |
 | execute | `observe` → 格 | `temperature` m°C、`until` 有效终点秒、`source`，可带 `observed`、`generation`、`mode` 为 `effective` 或 `archive` |
+| execute | `split` → 原格 | `source`、`children` 为恰两项 `{id, rect:[x1,y1,x2,y2], mass g, witness, 可带 observed/source}`；`actual_id` 即拆格单 ID |
 | execute | `cancel` → 工单 | `{}` |
 
 冻结和移热的 `witness` 由 `id`、`cell`、`batch`、`observed`、`maximum` 和 `source` 构成，`maximum` 分别为实证固化质量 g 或移热 kJ。200 g 水在 20000 m°C 时，每克需 `31/75 kJ`。第一批 `50 kJ` 冻 `3750/31 g`，余 `2450/31 g` 用 `98/3 kJ` 冻尽。以 `1000000 mm²` 和 `1/1000 g/mm³` 复算，200 g 对应 `200 µm`。`PARTIAL_FREEZE` 和 `SHAVE_OUT_OF_LIMITS` 为实绩；`SHAVE_LIMIT` 是预核不通过。`COLD_UNPROVEN`、`COLD_INSUFFICIENT`、`WITNESS_REQUIRED`、`WITNESS_MISMATCH`、`HEAT_ORDER`、`SHAVE_EXCEEDS_STOCK` 和 `WORK_CLOSED_OR_MISMATCH` 表示拒绝。
+
+## 实测拆格
+
+`ice execute split` 以原格为目标、拆格单 `actual_id` 为单据 ID，`children` 写明两个新格的编号、矩形和各自实称结构冰质量（`witness` 为两份独立秤证 ID）。办理在一个事务内完成，任一条件不满足则整单退回、原格版本与余额不变，原格仍可报工：
+
+- 两块矩形必须都在原格内、各自正面积、内部不重叠，且面积之和等于原格面积；严丝合缝的精确覆盖用分数判定。面积和相等却同时有缝隙与重叠时退 `SPLIT_RECT_OVERLAP`，其余几何问题为 `SPLIT_RECT_OUTSIDE`、`SPLIT_RECT_GAP`。
+- 两份实称质量之和必须等于原格在账结构冰（`SPLIT_MASS_MISMATCH`）；厚度一律沿用原格密度、以新格自身面积与实称质量按 `1000*m/(area*density)` 计算，回执给出两格厚度及互为邻边的高差复算。
+- 只办没有余水（`SPLIT_LIQUID_REMAINING`）、在账霜为零（`SPLIT_FROST_REMAINING`）且没有未清凝华热批（`SPLIT_HEAT_OPEN`）的格；拆格区间不得与未结束的湿气结算重叠（`TIME_ORDER`）。
+- 拆格把原格结构冰按两份见证质量经台账 `structure:原格 → structure:新格` 平移，不产生新的期初冰量。原格置 `state:"split"` 退役：新工单、浇水、冻结、结热、表温观测和湿气结算都只认两个（及以后的）有效格；旧格的表温观测按格 ID 隔离，绝不会成为子格的表温依据。旧格的工单、实绩、交付与回执仍可经 `show`、`Book.find` 和审计回查。
+
+冷量继承采用**拆格时刻固定的面积比例签法**，签法写死在 `rink/ice.py`，请求参数不能改变：拆格时枚举仍挂在原格名下、余额为正的每一笔具名交付（含此前拆格继承到该格的批次），把其余额按两个新格的矩形面积比例拆成两笔新的具名继承交付（ID 形如 `<拆格单>.<原交付>.<新格>`），各自 `target` 为新格并带 `parent_delivery`、`root_delivery`、`split` 谱系；原交付行余额清零并保留 `quantity` 与已核销 `allocated`，台账同时登记 `cold:原交付 → cold:继承交付` 的 kJ 平移。已花掉的冷量留在原冻结/结热回执里，绝不进入拆分。此后冻结和结热仍凭 `deliveries` 中的批次对**同格**扣冷：送给 A 的新批次不能给 B 扣冷（`COLD_UNPROVEN`）；某子格名下实际交付的冷量在该格再次拆分时，只按同一签法供它自己的后继格。每一笔核销都经冻结/结热回执的 `allocations` → 继承批次 → 原交付形成唯一可追链。拆格回执的 `quantities.signing` 写明每笔原交付分给两格的确切能量，两份后续报工的裁决（如各 20 kJ 只够各冻 60 g）直接体现在各自冻结回执的 `code`、`frozen`、`energy` 与 `allocations` 中。重发同一请求键或同一 `actual_id` 只回原回执，不会补回余额或重新启用旧格。
 
 ## 湿气
 
